@@ -1,0 +1,43 @@
+---
+title: "Untitled"
+author: "Jakub Groblicki"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+Pakiety
+
+```{r}
+library(readxl)
+```
+
+Dane
+
+```{r}
+# Wyniki egzaminów z matematyki
+wyniki <- read_excel("E8 - powiaty (aktualizacja 06.2023).xlsx", skip = 2)
+# tylko potrzebne kolumny
+wyniki <- wyniki[, c(3, 4, 11)]
+# sensowne nazwy
+colnames(wyniki) <- c("powiat", "kod-teryt", "wynik_matematyka")
+
+# Ludność( wsie i miasta)
+ludnosc <-read.csv2("LUDN_1336_CTAB_20260616172813.csv")
+
+# Wydatki powiatu na edukacje
+wydatki <- read.csv("FINA_1535_CTAB_20260616174928.csv",
+                 sep = ";",
+                 fileEncoding = "UTF-8",
+                 quote = "\"")
+# Srednie wynagrodzenie powiatem
+wynagrodzenia <- read.csv2("WYNA_2497_CTAB_20260616180239.csv")
+
+# Stopa bezrobocia
+
+sbezro <- read.csv2("RYNE_2392_CTAB_20260616181802.csv")
+
+# dochody budżetu powiatu
+
+dpow <- read.csv2("FINA_1514_CTAB_20260616183403.csv")
+
+```
