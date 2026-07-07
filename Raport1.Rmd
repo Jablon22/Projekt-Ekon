@@ -1,0 +1,518 @@
+---
+title: "Wpływ czynników społeczno-ekonomicznych na wyniki egzaminu ósmoklasisty z matematyki"
+author: "Jakub Groblicki"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: false
+    number_sections: true
+    keep_tex: false
+    latex_engine: pdflatex
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    theme: flatly
+fontsize: 10pt
+geometry: margin=1.8cm
+header-includes:
+  - \usepackage[utf8]{inputenc}
+  - \usepackage[T1]{fontenc}
+  - \usepackage[polish]{babel}
+  - \usepackage{float}
+  - \usepackage{fvextra}
+  - \usepackage{newunicodechar}
+  - \newunicodechar{²}{\textsuperscript{2}}
+  - \newunicodechar{×}{\texttimes}
+  - \newunicodechar{—}{---}
+  - \newunicodechar{–}{--}
+  - \newunicodechar{≠}{\ensuremath{\neq}}
+  - \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo    = FALSE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width  = 8,
+  fig.height = 3,
+  dpi        = 130
+)
+
+pkgs <- c("tidyverse","readxl","lmtest","car","knitr","broom",
+          "kableExtra","patchwork","scales")
+invisible(lapply(pkgs, library, character.only = TRUE))
+
+COL_PUNKT  <- "#4E79A7"
+COL_TREND  <- "#E15759"
+
+theme_projekt <- function() {
+  theme_minimal(base_size = 9) +
+    theme(
+      plot.title       = element_text(face = "bold", size = 10),
+      axis.title       = element_text(size = 8),
+      panel.grid.minor = element_blank(),
+      legend.position  = "bottom",
+      legend.text      = element_text(size = 7)
+    )
+}
+theme_set(theme_projekt())
+
+normalizuj_teryt <- function(kod) sprintf("%07d", as.integer(kod))
+
+wczytaj_bdl <- function(plik) {
+  surowe <- read.csv2(plik)
+  tibble(
+    teryt   = normalizuj_teryt(surowe[[1]]),
+    wartosc = as.numeric(gsub(",", ".", surowe[[3]]))
+  )
+}
+
+format_p <- function(p) {
+  ifelse(p < 0.001, "< 0,001", format(round(p, 3), decimal.mark = ","))
+}
+
+etykiety_zmiennych <- c(
+  "(Intercept)"          = "Stała",
+  urbanizacja            = "Urbanizacja",
+  wynagrodzenie          = "Wynagrodzenie",
+  bezrobocie             = "Bezrobocie",
+  wydatki_edukacja       = "Wydatki na oświatę",
+  dochody                = "Dochody budżetu",
+  uczniow_na_oddzial     = "Uczniów na oddział",
+  "uczniow_na_oddzial:wydatki_edukacja" = "Uczniów/oddział x Wydatki",
+  log_wynagrodzenie      = "log(Wynagrodzenie)",
+  log_wydatki            = "log(Wydatki)",
+  log_dochody            = "log(Dochody)"
+)
+
+tabela_wspolczynnikow <- function(model) {
+  tidy(model, conf.int = TRUE) %>%
+    mutate(
+      term      = ifelse(term %in% names(etykiety_zmiennych),
+                         etykiety_zmiennych[term], term),
+      istotny   = p.value < 0.05,
+      across(c(estimate, std.error, conf.low, conf.high), ~ round(.x, 4)),
+      statistic = round(statistic, 2),
+      p.value   = format_p(p.value)
+    ) %>%
+    select(Zmienna = term, Estymata = estimate, `Bl.std.` = std.error,
+           `t` = statistic, `p` = p.value,`CI dolny` = conf.low, `CI górny` = conf.high,
+           istotny)
+}
+
+styl_tabeli <- function(tab, tytul = NULL) {
+  data <- if ("istotny" %in% colnames(tab)) tab %>% select(-istotny) else tab
+  istotne <- if ("istotny" %in% colnames(tab)) tab$istotny else rep(FALSE, nrow(tab))
+
+  fmt <- if (knitr::is_latex_output()) "latex" else "html"
+
+  k <- kable(data, align = "lrrrrrr", caption = tytul, format = fmt,
+             booktabs = TRUE) %>%
+    kable_styling(
+      full_width = FALSE,
+      font_size = if (fmt == "latex") 8 else 12,
+      bootstrap_options = if (fmt == "html") c("striped","hover","condensed") else NULL,
+      latex_options = if (fmt == "latex") c("striped","HOLD_position") else NULL
+    )
+  for (i in which(istotne)) {
+    k <- k %>% row_spec(i, bold = TRUE)
+  }
+  k
+}
+
+tabela_prosta <- function(df, tytul = NULL, fsize_latex = 8) {
+  fmt <- if (knitr::is_latex_output()) "latex" else "html"
+  kable(df, caption = tytul, format = fmt, booktabs = TRUE) %>%
+    kable_styling(
+      full_width = FALSE,
+      font_size = if (fmt == "latex") fsize_latex else 12,
+      bootstrap_options = if (fmt == "html") c("striped","hover","condensed") else NULL,
+      latex_options = if (fmt == "latex") c("striped","HOLD_position") else NULL
+    )
+}
+```
+
+# Wprowadzenie i hipotezy
+
+Celem projektu jest zbadanie, czy i w jakim stopniu czynniki społeczno-ekonomiczne charakteryzujące powiat wiążą się ze średnim wynikiem egzaminu ósmoklasisty z matematyki. Analiza opiera się na danych przekrojowych, w których zmienna objaśniana (wyniki egzaminu) dotyczy 2024 r., natomiast zmienne objaśniające, zaczerpnięte z Banku Danych Lokalnych GUS, dotyczą roku 2023. Zdecydowałem się na taki uład ponieważ,pozwala on ograniczyć ryzyko odwróconej przyczynowości: czynniki społeczno-ekonomiczne poprzedzają wyniki edukacyjne, a nie odwrotnie.
+
+
+| Symbol | Hipoteza |
+|---|---|
+| H1 | Wyższe wynagrodzenia wiążą się z wyższymi wynikami |
+| H2 | Wyższe bezrobocie wiąże się z niższymi wynikami |
+| H3 | Wyższa urbanizacja wiąże się z wyższymi wynikami |
+| H4 | Wyższe dochody budżetu wiążą się z wyższymi wynikami |
+| H5 | Więcej uczniów na oddział wiąże się z niższymi wynikami |
+| H6 | Efekt liczby uczniów na oddział zależy od wydatków na oświatę (interakcja) |
+
+We wszystkich testach statystycznych przyjęto poziom istotności alfa = 0,05.
+
+```{r wczytanie-danych}
+wyniki <- read_excel("E8 - powiaty (aktualizacja 07.2024).xlsx", skip = 2)
+wyniki <- wyniki[, c(3, 4, 11)]
+colnames(wyniki) <- c("powiat", "teryt_raw", "wynik_matematyka")
+wyniki <- wyniki %>%
+  mutate(
+    teryt           = paste0(sprintf("%04d", as.integer(teryt_raw)), "000"),
+    wynik_matematyka = as.numeric(wynik_matematyka)
+  ) %>%
+  select(powiat, teryt, wynik_matematyka)
+
+ludnosc <- read.csv2("LUDN_1336_CTAB_20260616172813.csv") %>%
+  transmute(
+    teryt           = normalizuj_teryt(Kod),
+    ludnosc_miejska = as.numeric(gsub(",", ".", .[[3]])),
+    ludnosc_wiejska = as.numeric(gsub(",", ".", .[[4]]))
+  ) %>%
+  mutate(ludnosc_ogolem = ludnosc_miejska + ludnosc_wiejska)
+
+wynagrodzenia <- wczytaj_bdl("WYNA_2497_CTAB_20260616180239.csv") %>%
+  rename(wynagrodzenie = wartosc)
+bezrobocie_df <- wczytaj_bdl("RYNE_2392_CTAB_20260616181802.csv") %>%
+  rename(bezrobocie = wartosc)
+wydatki_df    <- wczytaj_bdl("FINA_1535_CTAB_20260616174928.csv") %>%
+  rename(wydatki_edukacja = wartosc)
+dochody_df    <- wczytaj_bdl("FINA_1514_CTAB_20260616183403.csv") %>%
+  rename(dochody = wartosc)
+oddzial_df    <- wczytaj_bdl("SZKO_3463_CTAB_20260617122755.csv") %>%
+  rename(uczniow_na_oddzial = wartosc)
+
+dane <- wyniki %>%
+  inner_join(ludnosc,        by = "teryt") %>%
+  inner_join(wynagrodzenia,  by = "teryt") %>%
+  inner_join(bezrobocie_df,  by = "teryt") %>%
+  inner_join(wydatki_df,     by = "teryt") %>%
+  inner_join(dochody_df,     by = "teryt") %>%
+  inner_join(oddzial_df,     by = "teryt") %>%
+  mutate(urbanizacja = ludnosc_miejska / ludnosc_ogolem) %>%
+  filter(complete.cases(across(where(is.numeric))))
+
+n_obserwacji <- nrow(dane)
+```
+
+Po połączeniu zbiorów i usunięciu obserwacji z brakami danych do dalszej analizy zakwalifikowano `r n_obserwacji` powiatów ziemskich.
+
+## Zmienne
+
+| Zmienna | Typ | Opis |
+|---|---|---|
+| `wynik_matematyka` | Y | Średni wynik proc. egzaminu z matematyki (CKE 2024) |
+| `urbanizacja` | X1 | Udział ludności miejskiej w ludności ogółem |
+| `wynagrodzenie` | X2 | Średnie miesięczne wynagrodzenie brutto (zł) |
+| `bezrobocie` | X3 | Stopa bezrobocia rejestrowanego (%) |
+| `wydatki_edukacja` | X4 | Wydatki powiatu na oświatę i wychowanie (zł) |
+| `dochody` | X5 | Dochody budżetu powiatu (zł) |
+| `uczniow_na_oddzial` | X6 | Uczniów na 1 oddział(klasę) w szkołach podstawowych |
+
+
+# Analiza eksploracyjna
+
+```{r statystyki-opisowe}
+etykiety_opisowe <- c(
+  wynik_matematyka  = "Wynik mat. [%]",
+  urbanizacja       = "Urbanizacja",
+  wynagrodzenie     = "Wynagrodzenie [zł]",
+  bezrobocie        = "Bezrobocie [%]",
+  wydatki_edukacja  = "Wydatki ośw. [zł]",
+  dochody           = "Dochody [zł]",
+  uczniow_na_oddzial = "Uczniów/oddz."
+)
+
+dane %>%
+  select(wynik_matematyka, urbanizacja, wynagrodzenie,
+         bezrobocie, wydatki_edukacja, dochody, uczniow_na_oddzial) %>%
+  pivot_longer(everything(), names_to = "Zmienna", values_to = "v") %>%
+  mutate(Zmienna = etykiety_opisowe[Zmienna]) %>%
+  group_by(Zmienna) %>%
+  summarise(
+    Min = round(min(v), 1), Mediana = round(median(v), 1),
+    Średnia = round(mean(v), 1), Max = round(max(v), 1), SD = round(sd(v), 1),
+    .groups = "drop"
+  ) %>%
+  tabela_prosta("Statystyki opisowe (N = 313)")
+```
+
+```{r scatter-all, fig.height=5.5}
+zmienne_x <- c("urbanizacja","wynagrodzenie","bezrobocie",
+                "wydatki_edukacja","dochody","uczniow_na_oddzial")
+etykiety_x <- c(
+  urbanizacja        = "Urbanizacja",
+  wynagrodzenie      = "Wynagrodzenie [zł]",
+  bezrobocie         = "Bezrobocie [%]",
+  wydatki_edukacja   = "Wydatki na oświatę [zł]",
+  dochody            = "Dochody budżetu [zł]",
+  uczniow_na_oddzial = "Uczniów na oddział"
+)
+
+plots <- map(zmienne_x, function(xvar) {
+  ggplot(dane, aes(x = .data[[xvar]], y = wynik_matematyka)) +
+    geom_point(alpha = 0.4, colour = COL_PUNKT, size = 0.8) +
+    geom_smooth(method = "lm", se = TRUE, colour = COL_TREND,
+                fill = COL_TREND, alpha = 0.15, linewidth = 0.7) +
+    labs(x = etykiety_x[xvar], y = "Wynik [%]") +
+    scale_x_continuous(labels = label_comma(big.mark = " "))
+})
+
+wrap_plots(plots, ncol = 3)
+```
+
+```{r korelacje, fig.height=4}
+zmienne_kor <- c("wynik_matematyka","urbanizacja","wynagrodzenie",
+                  "bezrobocie","wydatki_edukacja","dochody","uczniow_na_oddzial")
+nazwy_kor <- c("Wynik","Urb.","Wynagr.","Bezr.","Wyd.ośw.","Dochody","Uczn/odz")
+
+mat_kor <- cor(dane[, zmienne_kor], use = "complete.obs")
+rownames(mat_kor) <- colnames(mat_kor) <- nazwy_kor
+
+mat_df <- as.data.frame(as.table(mat_kor)) %>%
+  mutate(
+    label = round(Freq, 2),
+    Var1  = factor(Var1, levels = nazwy_kor),
+    Var2  = factor(Var2, levels = rev(nazwy_kor))
+  )
+
+ggplot(mat_df, aes(Var1, Var2, fill = Freq)) +
+  geom_tile(colour = "white", linewidth = 0.4) +
+  geom_text(aes(label = label, colour = abs(Freq) > 0.5), size = 2.6, fontface = "bold") +
+  scale_fill_gradient2(low = "#D7191C", mid = "white", high = "#2C7BB6",
+                       midpoint = 0, limits = c(-1, 1), name = "r") +
+  scale_colour_manual(values = c("TRUE" = "white", "FALSE" = "grey20"), guide = "none") +
+  labs(title = "Macierz korelacji zmiennych", x = NULL, y = NULL) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1), panel.grid = element_blank())
+```
+
+Najwyższa korelacja w zbiorze danych dotyczy dochodów budżetu i wydatków na oświatę — obie zmienne opisują zasoby finansowe powiatu, więc silny związek między nimi był oczekiwany. Potwierdza to test VIF przeprowadzony w dalszej części pracy, w którym właśnie te dwie zmienne osiągają w modelu 1 najwyższe wartości (4,27 i 3,80), choć wciąż poniżej progu uznawanego za problematyczny. Pozostałe zmienne są skorelowane z wynikiem egzaminu w stopniu umiarkowanym. Warto odnotować również korelację między urbanizacją a liczbą uczniów na oddział (r = 0,35) — w powiatach bardziej zurbanizowanych klasy są przeciętnie większe. Związek ten jest jednak umiarkowany, nie silny.
+
+# Estymacja modeli
+
+## Model 1: podstawowy
+
+$$Y = \beta_0 + \beta_1 \text{urb} + \beta_2 \text{wyn} + \beta_3 \text{bezr} + \beta_4 \text{wyd} + \beta_5 \text{doch} + \beta_6 \text{uczn\_oddz} + \varepsilon$$
+
+```{r model-podstawowy}
+model_podstawowy <- lm(
+  wynik_matematyka ~ urbanizacja + wynagrodzenie + bezrobocie +
+    wydatki_edukacja + dochody + uczniow_na_oddzial,
+  data = dane
+)
+s_podst <- summary(model_podstawowy)
+p_f_podst <- pf(s_podst$fstatistic[1], s_podst$fstatistic[2],
+                s_podst$fstatistic[3], lower.tail = FALSE)
+```
+
+```{r tab-m1}
+tabela_wspolczynnikow(model_podstawowy) %>%
+  styl_tabeli("Model 1 - podstawowy")
+```
+
+Test F weryfikuje hipotezę zerową H0: beta1 = beta2 = ... = beta6 = 0 (żadna ze zmiennych objaśniających nie wpływa na wynik egzaminu) wobec hipotezy alternatywnej H1: przynajmniej jeden z współczynników beta jest różny od zera. Otrzymana statystyka F = `r round(s_podst$fstatistic[1], 2)` przy p = `r format_p(p_f_podst)` prowadzi do odrzucenia H0 — model jako całość jest istotny statystycznie. Model wyjaśnia R² = `r round(s_podst$r.squared, 3)` wariancji zmiennej objaśnianej (R²adj = `r round(s_podst$adj.r.squared, 3)`).
+
+Test t dla poszczególnych współczynników weryfikuje, dla każdej zmiennej osobno, hipotezę zerową H0: beta_j = 0 wobec H1: beta_j różne od zera. Przy przyjętym poziomie istotności odrzucenie H0 następuje dla wszystkich zmiennych poza wydatkami na oświatę (p = 0,201), które pozostają statystycznie nieistotne. Spośród zmiennych istotnych, urbanizacja przyjmuje znak ujemny, co stoi w sprzeczności z hipotezą H3. Wynagrodzenie i dochody budżetu mają znak dodatni, zgodny odpowiednio z H1 i H4, a bezrobocie znak ujemny, zgodny z H2. Liczba uczniów na oddział przyjmuje znak dodatni, przeciwny do zakładanego w H5.
+
+## Model 2: z interakcją uczniów/oddział × wydatki
+
+Sprawdzono, czy efekt liczby uczniów na oddział zależy od poziomu wydatków na oświatę w powiecie — to znaczy, czy w powiatach dysponujących większymi środkami finansowymi negatywny wpływ dużych klas jest w jakimś stopniu kompensowany.
+
+```{r model-interakcja}
+model_interakcja <- lm(
+  wynik_matematyka ~ urbanizacja + wynagrodzenie + bezrobocie +
+    wydatki_edukacja + dochody + uczniow_na_oddzial +
+    uczniow_na_oddzial:wydatki_edukacja,
+  data = dane
+)
+test_anova_inter <- anova(model_podstawowy, model_interakcja)
+p_inter <- test_anova_inter$`Pr(>F)`[2]
+```
+
+```{r tab-m2}
+tabela_wspolczynnikow(model_interakcja) %>%
+  styl_tabeli("Model 2 - z interakcją")
+```
+
+Porównanie modelu 1 i modelu 2 przeprowadzono testem ANOVA, weryfikującym hipotezę zerową H0: beta dla interakcji = 0 (dodanie interakcji nie poprawia dopasowania modelu) wobec H1: beta dla interakcji różne od zera. Wynik testu, p = `r format_p(p_inter)`, jest poniżej przyjętego poziomu istotności, co prowadzi do odrzucenia H0 — interakcja istotnie poprawia dopasowanie modelu. Mimo formalnej istotności tego testu, interakcję pozostawiono poza modelem finalnym z dwóch względów: po dodaniu interakcji sama zmienna uczniów na oddział przestaje być istotna (p = 0,729), co wskazuje na silną współliniowość między tą zmienną a jej interakcją z wydatkami na oświatę, a interpretacja samego współczynnika interakcji (rzędu 0,0000 w zapisie dziesiętnym, ze względu na skalę wydatków na oświatę) jest trudna merytorycznie. Hipoteza H6 znajduje więc jedynie częściowe, niejednoznaczne potwierdzenie w danych.
+
+## Model 3: zredukowany
+
+```{r model-zredukowany}
+model_zredukowany <- lm(
+  wynik_matematyka ~ urbanizacja + wynagrodzenie + bezrobocie +
+    dochody + uczniow_na_oddzial,
+  data = dane
+)
+```
+
+```{r tab-m3}
+tabela_wspolczynnikow(model_zredukowany) %>%
+  styl_tabeli("Model 3 - zredukowany, bez zmiennej wydatki na oswiate")
+```
+
+Zmienną wydatki na oświatę usunięto z modelu na podstawie wyników modelu 1: była ona statystycznie nieistotna i jednocześnie silnie skorelowana z dochodami budżetu, co wskazywało na współliniowość, zweryfikowaną formalnie testem VIF w dalszej części pracy.
+
+## Model 4: postać logarytmiczna
+
+Zmienne finansowe (wynagrodzenie, wydatki, dochody) charakteryzują się rozkładem silnie prawoskośnym, co skłoniło do sprawdzenia alternatywnej postaci modelu z ich logarytmami naturalnymi.
+
+```{r model-log}
+dane_log <- dane %>%
+  mutate(
+    log_wynagrodzenie = log(wynagrodzenie),
+    log_wydatki       = log(wydatki_edukacja),
+    log_dochody       = log(dochody)
+  )
+
+model_log <- lm(
+  wynik_matematyka ~ urbanizacja + log_wynagrodzenie + bezrobocie +
+    log_wydatki + log_dochody + uczniow_na_oddzial,
+  data = dane_log
+)
+```
+
+# Porównanie modeli
+
+```{r porownanie-modeli}
+modele <- list(
+  "M1: Podstawowy"    = model_podstawowy,
+  "M2: Z interakcją"  = model_interakcja,
+  "M3: Zredukowany"   = model_zredukowany,
+  "M4: Logarytmiczny" = model_log
+)
+
+porownanie <- map_dfr(names(modele), function(nm) {
+  m <- modele[[nm]]
+  s <- summary(m)
+  tibble(
+    Model    = nm,
+    `Zm.` = length(coef(m)) - 1,
+    `R²`     = round(s$r.squared, 3),
+    `R²adj`  = round(s$adj.r.squared, 3),
+    AIC      = round(AIC(m), 1),
+    BIC      = round(BIC(m), 1)
+  )
+})
+
+porownanie %>%
+  tabela_prosta("Porównanie modeli alternatywnych") 
+```
+
+Trzy zastosowane kryteria wskazują na trzy różne modele jako optymalne: najniższe AIC odnotowano dla modelu 2 (1896,6), najniższe BIC dla modelu 3 (1924,5), a najwyższe R²adj również dla modelu 2 (0,401). Różnice między modelami są jednak minimalne — R²adj waha się w przedziale od 0,386 do 0,401. Biorąc pod uwagę trudność interpretacyjną interakcji w modelu 2 oraz nieistotność i współliniowość wydatków na oświatę w modelu 1, jako model finalny przyjąłem model 3: zawiera najmniej parametrów, charakteryzuje się najniższym BIC (kryterium silniej karającym liczbę zmiennych niż AIC) i nie zawiera zmiennej obciążonej współliniowością.
+
+Po usunięciu wydatków na oświatę współczynniki pozostałych zmiennych ulegają jedynie nieznacznym przesunięciom (urbanizacja: z -16,67 do -15,28; bezrobocie: z -0,188 do -0,209; uczniów na oddział: z 0,395 do 0,366), natomiast statystyka t dla dochodów budżetu wzrasta z 4,05 do 9,35. Jest to spowodowane usunięciem zmiennej współliniowej. Warto jednak zauważyć, że zmienna uczniów na oddział, istotna w modelu 1 (p = 0,047), w modelu zredukowanym traci istotność statystyczną (p = 0,065), wynik ten jest blisko granicy przyjętego poziomu alfa = 0,05.
+
+# Testy diagnostyczne
+
+Testy diagnostyczne przeprowadzono dla modelu podstawowego (M1) oraz modelu finalnego (M3), aby ocenić, czy redukcja liczby zmiennych objaśniających wpłynęła na właściwości statystyczne modelu.
+
+```{r test-bp}
+bp_m1 <- bptest(model_podstawowy)
+bp_m3 <- bptest(model_zredukowany)
+
+tibble(
+  Test = "Breusch-Pagan",
+  Model       = c("M1", "M3"),
+  Statystyka  = round(c(bp_m1$statistic, bp_m3$statistic), 2),
+  `p-wartość` = c(format_p(bp_m1$p.value), format_p(bp_m3$p.value))
+) %>%
+  tabela_prosta("Test Breuscha-Pagana (heteroskedastyczność)")
+```
+
+Test Breuscha-Pagana weryfikuje hipotezę zerową H0: wariancja reszt modelu jest stała (homoskedastyczność) wobec hipotezy alternatywnej H1: wariancja reszt zależy od wartości zmiennych objaśniających (heteroskedastyczność). Dla modelu finalnego (M3) otrzymano p = 0,08, co przy przyjętym poziomie istotności alfa = 0,05 nie daje podstaw do odrzucenia H0. Wynik jest jednak bliski granicy istotności, dla modelu 1 wartość p wynosi 0,052, czyli praktycznie na granicy progu odrzucenia. W konsekwencji standardowe błędy współczynników mogą być nieznacznie niedoszacowane, co warto mieć na uwadze przy interpretacji p-wartości w modelu finalnym.
+
+```{r test-vif}
+vif_m1 <- car::vif(model_podstawowy)
+vif_m3 <- car::vif(model_zredukowany)
+
+bind_rows(
+  tibble(Zmienna = etykiety_zmiennych[names(vif_m1)], `VIF M1` = round(vif_m1, 2)),
+  tibble(Zmienna = "Wydatki na oświatę", `VIF M1` = NA)
+) %>% distinct(Zmienna, .keep_all = TRUE) %>%
+  left_join(
+    tibble(Zmienna = etykiety_zmiennych[names(vif_m3)], `VIF M3` = round(vif_m3, 2)),
+    by = "Zmienna"
+  ) %>%
+  tabela_prosta("Współczynniki VIF, model M1 vs M3")
+```
+
+W modelu 1 najwyższy współczynnik VIF odnotowano dla zmiennej wydatki na oświatę (4,27), a na drugim miejscu dla dochodów budżetu (3,80). Żadna z wartości nie przekracza progu 5, przyjmowanego konwencjonalnie za sygnał współliniowości, jednak są one zauważalnie wyższe niż VIF pozostałych zmiennych (od 1,19 do 1,68). Po usunięciu wydatków na oświatę w modelu 3 współczynnik VIF dla dochodów budżetu spada do 1,14, co potwierdza, że właśnie ta para zmiennych była źródłem obserwowanej współliniowości.
+
+```{r test-reset}
+reset_m1 <- resettest(model_podstawowy,  power = 2:3, type = "fitted")
+reset_m3 <- resettest(model_zredukowany, power = 2:3, type = "fitted")
+
+tibble(
+  Model       = c("M1", "M3"),
+  `Stat. F`   = round(c(reset_m1$statistic, reset_m3$statistic), 2),
+  `p-wartość` = c(format_p(reset_m1$p.value), format_p(reset_m3$p.value))
+) %>%
+  tabela_prosta("Test RESET Ramseya")
+```
+
+Test RESET Ramseya weryfikuje hipotezę zerową H0: postać modelu jest poprawnie wyspecyfikowana, wobec hipotezy alternatywnej H1: specyfikacja modelu jest błędna. Dla modelu 1 otrzymano p = 0,448, a dla modelu finalnego (M3) p = 0,592. W obu przypadkach wynik nie daje podstaw do odrzucenia H0. Obydwa rozważane modele przechodzą test RESET bez zastrzeżeń. Wynik ten nie różnicuje więc modeli pod względem specyfikacji funkcjonalnej i nie stanowi argumentu przemawiającego za wyborem żadnego z nich.
+
+```{r diagnostyka-reszt, fig.height=4.2}
+diag_df <- augment(model_zredukowany) %>%
+  mutate(obs_nr = row_number(), std_resid = .std.resid,
+         cook = .cooksd, fitted_val = .fitted)
+
+p_rv <- ggplot(diag_df, aes(fitted_val, .resid)) +
+  geom_hline(yintercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_point(colour = COL_PUNKT, alpha = 0.5, size = 0.9) +
+  geom_smooth(se = FALSE, colour = COL_TREND, linewidth = 0.6, method = "loess") +
+  labs(title = "Reszty vs dopasowane", x = "Dopasowane", y = "Reszty")
+
+p_qq <- ggplot(diag_df, aes(sample = std_resid)) +
+  stat_qq(colour = COL_PUNKT, alpha = 0.5, size = 0.9) +
+  stat_qq_line(colour = COL_TREND, linewidth = 0.7) +
+  labs(title = "Wykres Q-Q", x = "Kwantyle teoret.", y = "Kwantyle próbk.")
+
+p_cook <- ggplot(diag_df, aes(obs_nr, cook)) +
+  geom_segment(aes(xend = obs_nr, yend = 0), colour = COL_PUNKT, alpha = 0.4) +
+  geom_hline(yintercept = 4/n_obserwacji, linetype = "dashed", colour = COL_TREND) +
+  labs(title = "Odległości Cooka", x = "Numer obs.", y = "Cook D")
+
+(p_rv | p_qq | p_cook)
+```
+
+Wykres reszt względem wartości dopasowanych nie ujawnia wyraźnego wzorca (lejka czy systematycznej krzywizny), co jest zgodne z granicznym, ale nieodrzucającym wynikiem testu Breuscha-Pagana. Na wykresie Q-Q punkty układają się blisko linii referencyjnej w środkowym zakresie rozkładu, z lekkimi odchyleniami na ogonach. Wykres odległości Cooka wskazuje kilka obserwacji wyraźnie przekraczających próg 4/n (`r round(4/n_obserwacji, 4)`). Są to potencjalnie wpływowe powiaty, których oddziaływanie na wyniki estymacji warto byłoby zweryfikować w ramach analizy wrażliwości. W niniejszej pracy nie zdecydowałem się na usunięcie ich.
+
+# Model finalny i interpretacja
+
+```{r plot-fitted, fig.height=3}
+augment(model_zredukowany) %>%
+  ggplot(aes(.fitted, wynik_matematyka)) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_point(alpha = 0.45, colour = COL_PUNKT, size = 0.9) +
+  geom_smooth(method = "lm", se = FALSE, colour = COL_TREND, linewidth = 0.7) +
+  labs(title = "Wartości rzeczywiste vs dopasowane, model M3",
+       x = "Dopasowane [%]", y = "Rzeczywiste [%]")
+```
+
+Stała modelu (35,08) nie posiada samodzielnej interpretacji ekonomicznej, ponieważ odpowiada hipotetycznemu powiatowi o zerowych wartościach wszystkich zmiennych objaśniających. Współczynnik przy urbanizacji wynosi -15,28 (p < 0,001): wzrost udziału ludności miejskiej o 10 punktów procentowych wiąże się ze spadkiem wyniku egzaminu o około 1,53 punktu procentowego, przy pozostałych czynnikach niezmienionych. Wynik ten jest przeciwny do hipotezy H3, po uwzględnieniu wynagrodzeń i dochodów budżetu, sama urbanizacja nie generuje przewagi, lecz wiąże się z niższymi wynikami. Sugeruje to, że pozytywny efekt zamieszkiwania w mieście, widoczny w prostych statystykach opisowych, jest w istocie tłumaczony wyższym poziomem wynagrodzeń i dochodów budżetowych charakterystycznych dla miast, nie samą lokalizacją jako taką.
+
+Współczynnik przy wynagrodzeniu wynosi 0,00098 (p = 0,032): wzrost średniego wynagrodzenia w powiecie o 1000 zł wiąże się ze wzrostem wyniku egzaminu o około 0,98 punktu procentowego, co jest zgodne z hipotezą H1. Współczynnik przy bezrobociu wynosi -0,209 (p = 0,013): wzrost stopy bezrobocia o 1 punkt procentowy wiąże się ze spadkiem wyniku o około 0,21 punktu procentowego, zgodnie z hipotezą H2. Współczynnik przy dochodach budżetu jest bliski zeru w zapisie dziesiętnym ze względu na skalę tej zmiennej (rzędu setek milionów złotych), lecz jest najwyżej istotny statystycznie w całym modelu (t = 9,35, p < 0,001), co potwierdza hipotezę H4.
+
+Współczynnik przy liczbie uczniów na oddział wynosi 0,366, jednak przy poziomie p = 0,065 zmienna ta nie jest statystycznie istotna przy przyjętym progu alfa = 0,05, wynik jest bliski granicy istotności, ale nie pozwala na odrzucenie hipotezy zerowej o braku wpływu. Stoi to w pewnej sprzeczności z wynikiem modelu 1, gdzie ta sama zmienna była istotna (p = 0,047); różnica wynika z usunięcia wydatków na oświatę, które nieznacznie zmienia precyzję oszacowania. Co istotne, znak współczynnika pozostaje dodatni, a więc przeciwny do hipotezy H5, która zakładała, że większe klasy będą wiązać się z gorszymi wynikami. Możliwym wyjaśnieniem nieoczekiwanego znaku jest fakt, że większe oddziały częściej występują w lepiej zorganizowanych, większych szkołach, zlokalizowanych w bardziej zurbanizowanych powiatach (korelacja z urbanizacją r = 0,35). Ze względu na brak istotności statystycznej w obecnej analizie, wniosek ten należy traktować z dużą ostrożnością.
+
+```{r tab-final}
+tabela_wspolczynnikow(model_zredukowany) %>%
+  styl_tabeli("Model finalny M3")
+# Test Shapiro-Wilka na resztach
+shapiro_test <- shapiro.test(residuals(model_podstawowy))
+shapiro_test
+```
+
+# Wnioski końcowe
+
+Model finalny (M3) jest istotny statystycznie jako całość (statystyka F dla modelu podstawowego wyniosła `r round(s_podst$fstatistic[1], 2)` przy p < 0,001; R²adj dla modelu finalnego wynosi 0,394) i wyjaśnia łącznie około 40% zmienności wyniku egzaminu między powiatami.
+
+Cztery z pięciu zmiennych wchodzących w skład modelu finalnego są istotne statystycznie przy alfa = 0,05; poza liczba uczniów na oddział. Wynagrodzenie i dochody budżetu przyjmują znak dodatni, co potwierdza hipotezy H1 i H4, powiaty zamożniejsze osiągają wyższe wyniki egzaminacyjne. Bezrobocie przyjmuje znak ujemny, zgodny z hipotezą H2. Urbanizacja wiąże się z niższymi, nie wyższymi wynikami, co jest przeciwne do hipotezy H3 i sugeruje, że zmienna ta w pewnym stopniu reprezentuje inne, nieuwzględnione w modelu czynniki, np; jakość organizacyjną szkół miejskich, a nie czysty efekt samej urbanizacji. Hipoteza H5, dotycząca liczby uczniów na oddział, nie znajduje jednoznacznego potwierdzenia, współczynnik przyjmuje znak przeciwny do zakładanego (dodatni, nie ujemny), lecz wobec braku istotności statystycznej nie można na tej podstawie wyciągać mocnych wniosków w żadnym kierunku.
+
+Zmienną wydatki na oświatę usunięto z modelu finalnego z dwóch powodów. Po pierwsze, w modelu 1 była ona statystycznie nieistotna. Po drugie, charakteryzowała się najwyższym współczynnikiem VIF w całym modelu i była silnie skorelowana z dochodami budżetu, dla których VIF spadł z 3,80 do 1,14 po jej usunięciu. Interakcja między liczbą uczniów na oddział i wydatkami na oświatę, testowana w modelu 2, okazała się formalnie istotna na granicy progu (test ANOVA, p = `r format_p(p_inter)`), lecz ze względu na trudność interpretacyjną oraz utratę istotności przez zmienną główną po jej dodaniu, nie została włączona do modelu finalnego. Hipoteza H6 znajduje więc jedynie częściowe i niejednoznaczne potwierdzenie w danych.
+
+Przeprowadzone testy diagnostyczne dają obraz modelu spełniającego założenia metody najmniejszych kwadratów w stopniu zadowalającym, choć niejednoznacznym w przypadku heteroskedastyczności. Test Breuscha-Pagana nie wykazał heteroskedastyczności reszt modelu finalnego, jednak wynik jest bliski granicy istotności. Test RESET nie wykazał błędnej specyfikacji funkcjonalnej ani dla modelu pełnego, ani dla modelu finalnego.
+
+Jako model finalny przyjęto model 3. Mimo że model 2 charakteryzował się nieco niższym AIC i nieco wyższym R²adj, różnice między wszystkimi czterema rozważanymi modelami są minimalne. Model 3 wyróżnia się najniższym BIC, najmniejszą liczbą zmiennych oraz brakiem zmiennej obciążonej współliniowością.
+
+Analiza posiada kilka istotnych ograniczeń. Dane są zagregowane na poziomie powiatu, więc wniosków dotyczących zależności między zmiennymi nie należy przenosić na poziom pojedynczego ucznia czy szkoły. Wysoki średni wynik w powiecie nie oznacza, że każdy uczeń osiąga w nim dobry wynik. Zaobserwowane zależności mogą wynikać z czynników trzecich nieuwzględnionych w modelu. Model nie uwzględnia także zmiennych jakościowych dotyczących organizacji nauczania, takich jak dostępność zajęć wyrównawczych, doświadczenie nauczycieli czy wyposażenie szkół, które mogłyby częściowo wyjaśnić nieoczekiwany znak współczynnika przy urbanizacji oraz graniczną istotność liczby uczniów na oddział.
